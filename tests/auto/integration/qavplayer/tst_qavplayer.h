@@ -95,6 +95,7 @@ private slots:
     void multipleAudioStreams();
     void multipleVideoStreams_data();
     void multipleVideoStreams();
+    void multipleVideoStreamsFilter();
     void emptyStreams();
     void flushCodecs();
     void multiFilterInputs_data();

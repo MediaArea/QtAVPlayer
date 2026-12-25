@@ -214,6 +214,30 @@ void tst_QAVPlayer::multipleVideoStreams()
         QTRY_COMPARE(framesCount[i], streamsFramesCount[i]);
 }
 
+void tst_QAVPlayer::multipleVideoStreamsFilter()
+{
+    QAVPlayer p;
+    QFileInfo file(testData("7_BCL02006_ffv1_20s_1.mkv"));
+
+    QMap<int, int> framesCount;
+    QObject::connect(&p, &QAVPlayer::videoFrame, &p, [&](const QAVVideoFrame &f) { framesCount[f.stream().index()]++; });
+
+    p.setSource(file.absoluteFilePath());
+    p.setSynced(false);
+    QTRY_COMPARE(p.mediaStatus(), QAVPlayer::LoadedMedia);
+
+    // The filter keeps frames, so the frames of a stream are all there only if the streams do not share a filter graph
+    p.setFilter("deflicker=size=5");
+    p.setVideoStreams(p.availableVideoStreams());
+    p.play();
+
+    QTRY_COMPARE_WITH_TIMEOUT(p.mediaStatus(), QAVPlayer::EndOfMedia, 15000);
+    const QList<int> streamsFramesCount{599, 2, 2, 2};
+    QTRY_COMPARE(framesCount.size(), streamsFramesCount.size());
+    for (int i = 0; i < streamsFramesCount.size(); ++i)
+        QTRY_COMPARE(framesCount[i], streamsFramesCount[i]);
+}
+
 void tst_QAVPlayer::emptyStreams()
 {
     QAVPlayer p;

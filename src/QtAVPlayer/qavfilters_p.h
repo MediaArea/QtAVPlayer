@@ -24,6 +24,7 @@
 #include "qavfilter_p.h"
 #include "qavfiltergraph_p.h"
 #include <QMutex>
+#include <map>
 #include <vector>
 #include <memory>
 
@@ -53,10 +54,47 @@ public:
 private:
     Q_DISABLE_COPY(QAVFilters)
 
+    // A filter graph which handles one media type is not shared by the streams of this media type:
+    // filters of the streams other than the one the filters are created with
+    struct StreamFilter
+    {
+        std::unique_ptr<QAVFilterGraph> graph;
+        std::unique_ptr<QAVFilter> filter;
+    };
+    struct StreamFilters
+    {
+        // The filters are created with this stream
+        int stream = -1;
+        // Per filter, whether it is not shared by the streams
+        std::vector<bool> separate;
+        // Per stream, then per filter
+        std::map<int, std::vector<StreamFilter>> filters;
+    };
+
+    int createStreamFilters(const QAVFrame &frame, StreamFilters &streamFilters);
+    static bool supports(const std::vector<StreamFilter> &filters, const QAVFrame &frame);
+    int writeFrame(
+        const QAVFrame &decodedFrame,
+        const std::vector<std::unique_ptr<QAVFilter>> &filters,
+        StreamFilters &streamFilters);
+    static int readFrames(
+        const QAVFrame &decodedFrame,
+        const std::vector<std::unique_ptr<QAVFilter>> &filters,
+        const StreamFilters &streamFilters,
+        QList<QAVFrame> &filteredFrames);
+    static bool filtersEmpty(
+        const std::vector<std::unique_ptr<QAVFilter>> &filters,
+        const StreamFilters &streamFilters);
+    static void flushFilters(
+        const std::vector<std::unique_ptr<QAVFilter>> &filters,
+        const StreamFilters &streamFilters);
+
     QList<QString> m_filterDescs;
     std::vector<std::unique_ptr<QAVFilterGraph>> m_filterGraphs;
     std::vector<std::unique_ptr<QAVFilter>> m_videoFilters;
     std::vector<std::unique_ptr<QAVFilter>> m_audioFilters;
+    StreamFilters m_videoStreamFilters;
+    StreamFilters m_audioStreamFilters;
     mutable QMutex m_mutex;
 };
 
