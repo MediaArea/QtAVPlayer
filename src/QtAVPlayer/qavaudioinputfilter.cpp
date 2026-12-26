@@ -85,6 +85,24 @@ QAVAudioInputFilter &QAVAudioInputFilter::operator=(const QAVAudioInputFilter &o
     return *this;
 }
 
+bool QAVAudioInputFilter::supports(const QAVFrame &frame) const
+{
+    Q_D(const QAVAudioInputFilter);
+    if (!frame)
+        return true;
+    // A parameter which is not set in the frame is not compared: it is not used when the filter is created
+    const auto & frm = frame.frame();
+    return (frm->format == AV_SAMPLE_FMT_NONE || d->format == frm->format)
+           && (!frm->sample_rate || d->sample_rate == frm->sample_rate)
+#if LIBAVUTIL_VERSION_INT <= AV_VERSION_INT(57, 23, 0)
+           && (!frm->channel_layout || d->channel_layout == frm->channel_layout)
+           && (!frm->channels || d->channels == frm->channels);
+#else
+           && (frm->ch_layout.order == AV_CHANNEL_ORDER_UNSPEC
+               || av_channel_layout_compare(&d->ch_layout, &frm->ch_layout) == 0);
+#endif
+}
+
 int QAVAudioInputFilter::configure(AVFilterGraph *graph, AVFilterInOut *in)
 {
     QAVInOutFilter::configure(graph, in);
