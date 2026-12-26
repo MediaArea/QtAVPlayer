@@ -704,6 +704,31 @@ void tst_QAVPlayer::flushFilters()
     QTRY_COMPARE(framesCount, 1);
 }
 
+void tst_QAVPlayer::audioFilterFormatChange()
+{
+    QAVPlayer p;
+
+    QSet<int> sampleRates;
+    QObject::connect(&p, &QAVPlayer::audioFrame, &p, [&](const QAVAudioFrame &frame) {
+        if (!frame.filterName().isEmpty())
+            sampleRates.insert(frame.frame()->sample_rate);
+    }, Qt::DirectConnection);
+
+    QAVPlayer::Error error = QAVPlayer::NoError;
+    QObject::connect(&p, &QAVPlayer::errorOccurred, &p, [&](QAVPlayer::Error err, const QString &) { error = err; });
+
+    // MPEG-TS with MPEG audio layer 2: 48 kHz stereo then 44.1 kHz mono
+    QFileInfo file(testData("mp2_change.ts"));
+    p.setSource(file.absoluteFilePath());
+    p.setFilter("anull");
+    p.play();
+
+    QTRY_VERIFY_WITH_TIMEOUT(p.mediaStatus() == QAVPlayer::EndOfMedia || error != QAVPlayer::NoError, 30000);
+    QCOMPARE(error, QAVPlayer::NoError);
+    QVERIFY(sampleRates.contains(48000));
+    QVERIFY(sampleRates.contains(44100));
+}
+
 void tst_QAVPlayer::multiFilterInputs_data()
 {
     QTest::addColumn<QString>("filter");

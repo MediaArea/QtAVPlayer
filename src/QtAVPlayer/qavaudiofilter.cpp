@@ -57,6 +57,12 @@ int QAVAudioFilter::write(const QAVFrame &frame)
     if (!d->isEmpty)
         return AVERROR(EAGAIN);
 
+    // The filters are created again when the parameters of the frames change
+    for (const auto &filter : d->inputs) {
+        if (!filter.supports(frame))
+            return AVERROR(ENOTSUP);
+    }
+
     d->sourceFrame = frame;
     AVFrame *decoded_frame = d->sourceFrame.frame();
     AVRational decoded_frame_tb = d->sourceFrame.stream().stream()->time_base;

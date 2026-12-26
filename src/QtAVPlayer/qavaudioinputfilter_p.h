@@ -34,6 +34,7 @@ public:
     QAVAudioInputFilter &operator=(const QAVAudioInputFilter &other);
 
     int configure(AVFilterGraph *graph, AVFilterInOut *in) override;
+    bool supports(const QAVFrame &frame) const;
 
 protected:
     QAVAudioInputFilter();
