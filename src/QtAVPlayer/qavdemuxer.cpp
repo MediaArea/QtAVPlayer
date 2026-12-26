@@ -157,6 +157,17 @@ int QAVDemuxerPrivate::seekFile(double sec)
         QMutexLocker locker(&mutex);
         clearReadAhead();
         eof = false;
+
+        // read() removes the start time from the time stamps if the duration of the stream is not known,
+        // the position is then relative to the start time
+        const auto &streams = !currentVideoStreams.isEmpty() ? currentVideoStreams : currentAudioStreams;
+        for (const auto &stream : streams) {
+            const AVStream *s = stream.stream();
+            if (s && s->duration == AV_NOPTS_VALUE && s->start_time != AV_NOPTS_VALUE) {
+                sec += s->start_time * av_q2d(s->time_base);
+                break;
+            }
+        }
     }
 
     int flags = AVSEEK_FLAG_BACKWARD;
@@ -965,6 +976,10 @@ int QAVDemuxer::seek(double sec)
             start = d->ctx->ctx()->start_time * av_q2d({1, AV_TIME_BASE});
         }
     }
+
+    // As the positions, without the start time if read() removes it
+    if (hasStart)
+        start = startTime();
 
     const int ret = d->seekFile(sec);
     if (ret < 0)
