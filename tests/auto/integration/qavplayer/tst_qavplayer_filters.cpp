@@ -596,6 +596,31 @@ void tst_QAVPlayer::audioFilterVideoFrames()
     QTRY_VERIFY(audioFramesCount > 0);
 }
 
+void tst_QAVPlayer::audioFilterOtherProbingDecoder()
+{
+    QAVPlayer p;
+
+    int audioFrames = 0;
+    QObject::connect(&p, &QAVPlayer::audioFrame, &p, [&](const QAVAudioFrame &frame) {
+        if (!frame.filterName().isEmpty())
+            ++audioFrames;
+    }, Qt::DirectConnection);
+
+    QAVPlayer::Error error = QAVPlayer::NoError;
+    QObject::connect(&p, &QAVPlayer::errorOccurred, &p, [&](QAVPlayer::Error err, const QString &) { error = err; });
+
+    // MPEG-TS with MPEG audio layer 2: it is probed with the decoder of the layer 3,
+    // so the parameters of the stream have the sample format of this other decoder
+    QFileInfo file(testData("mp2.ts"));
+    p.setSource(file.absoluteFilePath());
+    p.setFilter("anull");
+    p.play();
+
+    QTRY_VERIFY_WITH_TIMEOUT(p.mediaStatus() == QAVPlayer::EndOfMedia || error != QAVPlayer::NoError, 30000);
+    QCOMPARE(error, QAVPlayer::NoError);
+    QVERIFY(audioFrames > 0);
+}
+
 void tst_QAVPlayer::multipleFilters()
 {
     QAVPlayer p;

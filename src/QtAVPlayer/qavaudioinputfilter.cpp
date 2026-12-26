@@ -14,9 +14,11 @@
 #include "qavaudioinputfilter_p.h"
 #include "qavinoutfilter_p_p.h"
 #include "qavdemuxer_p.h"
+#include "qavcodec_p.h"
 #include <QDebug>
 
 extern "C" {
+#include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavfilter/buffersrc.h>
 #include <libavutil/bprint.h>
@@ -52,7 +54,17 @@ QAVAudioInputFilter::QAVAudioInputFilter(const QAVFrame &frame)
     Q_D(QAVAudioInputFilter);
     const auto & frm = frame.frame();
     const auto & stream = frame.stream().stream();
-    d->format = frm->format != AV_SAMPLE_FMT_NONE ? AVSampleFormat(frm->format) : AVSampleFormat(stream->codecpar->format);
+    if (frm->format != AV_SAMPLE_FMT_NONE) {
+        d->format = AVSampleFormat(frm->format);
+    } else {
+        // No frame yet: the sample format is the one of the decoder in use,
+        // the parameters of the stream may come from another decoder used for probing the media
+        const auto codec = frame.stream().codec();
+        const auto avctx = codec ? codec->avctx() : nullptr;
+        d->format = avctx && avctx->sample_fmt != AV_SAMPLE_FMT_NONE
+            ? avctx->sample_fmt
+            : AVSampleFormat(stream->codecpar->format);
+    }
     d->sample_rate = frm->sample_rate ? frm->sample_rate : stream->codecpar->sample_rate;
 #if LIBAVUTIL_VERSION_INT <= AV_VERSION_INT(57, 23, 0)
     d->channel_layout = frm->channel_layout ? frm->channel_layout : stream->codecpar->channel_layout;

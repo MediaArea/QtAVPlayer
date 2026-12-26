@@ -87,6 +87,7 @@ private slots:
     void filterNameStep();
     void audioVideoFilter();
     void audioFilterVideoFrames();
+    void audioFilterOtherProbingDecoder();
     void multipleFilters();
     void multipleAudioVideoFilters();
     void inputFormat();
