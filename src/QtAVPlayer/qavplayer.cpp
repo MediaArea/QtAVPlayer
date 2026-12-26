@@ -158,6 +158,8 @@ public:
     mutable QMutex waitMutex;
     QWaitCondition waitCond;
     bool eof = false;
+    // The demuxer is at the end of the file and the packet which flushes the codecs is queued
+    std::atomic_bool allPacketsQueued{false};
     std::atomic_bool startDemuxing{false};
 
     QList<QString> filterDescs;
@@ -353,6 +355,7 @@ void QAVPlayerPrivate::terminate()
     error = QAVPlayer::NoError;
     dev.reset();
     eof = false;
+    allPacketsQueued = false;
     startDemuxing = false;
 }
 
@@ -457,8 +460,10 @@ bool QAVPlayerPrivate::doStep(PendingMediaStatus status, bool hasFrame)
 
     // The step is finished but queues are empty => no more frames will be sent.
     // Need to skip current status and move to next to prevent the blocking.
+    // When the demuxer has just reached the end of the file, the packet which flushes
+    // the codecs is not yet queued and the last frames are still to come.
     if (!result
-        && demuxer.eof()
+        && allPacketsQueued
         && videoQueue.isEmpty()
         && audioQueue.isEmpty()
         && filters.isEmpty()
@@ -630,6 +635,7 @@ void QAVPlayerPrivate::doDemux()
                 locker.unlock();
                 qCDebug(lcAVPlayer) << "Seeking to pos:" << pos * 1000;
                 int ret = demuxer.seek(pos);
+                allPacketsQueued = false;
                 if (ret >= 0) {
                     qCDebug(lcAVPlayer) << "Waiting video thread finished processing packets";
                     videoQueue.waitForEmpty();
@@ -677,6 +683,8 @@ void QAVPlayerPrivate::doDemux()
                 setError(QAVPlayer::ResourceError, err_str(ret));
                 break;
             }
+            if (demuxer.eof())
+                allPacketsQueued = true;
             if (demuxer.eof()
                 && videoQueue.isEmpty()
                 && audioQueue.isEmpty()
