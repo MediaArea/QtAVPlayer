@@ -863,6 +863,37 @@ double QAVDemuxer::duration() const
     return d->ctx->ctx()->duration * av_q2d({1, AV_TIME_BASE});
 }
 
+static bool isNormalized(const AVStream *stream)
+{
+    // read() removes the start time from the time stamps if the duration of the stream is not known
+    return stream->duration == AV_NOPTS_VALUE && stream->start_time != AV_NOPTS_VALUE;
+}
+
+double QAVDemuxer::startTime() const
+{
+    Q_D(const QAVDemuxer);
+    QMutexLocker locker(&d->mutex);
+    if (!d->ctx || !d->ctx->ctx() || d->ctx->ctx()->start_time == AV_NOPTS_VALUE)
+        return 0.0;
+
+    const auto &streams = !d->currentVideoStreams.isEmpty() ? d->currentVideoStreams : d->currentAudioStreams;
+    for (const auto &stream : streams) {
+        if (stream.stream() && isNormalized(stream.stream()))
+            return 0.0;
+    }
+
+    return d->ctx->ctx()->start_time * av_q2d({1, AV_TIME_BASE});
+}
+
+double QAVDemuxer::startTime(const QAVStream &stream) const
+{
+    auto s = stream.stream();
+    if (!s || s->start_time == AV_NOPTS_VALUE || isNormalized(s))
+        return 0.0;
+
+    return s->start_time * av_q2d(s->time_base);
+}
+
 double QAVDemuxer::videoFrameRate() const
 {
     Q_D(const QAVDemuxer);

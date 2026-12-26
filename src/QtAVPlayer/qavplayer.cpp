@@ -71,6 +71,7 @@ public:
     void setVideoFrameRate(double v);
     void setPts(double v);
     double pts() const;
+    qint64 endPosition() const;
     void applyFilters();
     bool applyFilters(const QAVFrame &frame);
     void resetMuxer();
@@ -292,6 +293,13 @@ double QAVPlayerPrivate::pts() const
 {
     QMutexLocker locker(&positionMutex);
     return currPts;
+}
+
+// The positions are the time stamps of the frames, which start at the start time of the media
+qint64 QAVPlayerPrivate::endPosition() const
+{
+    const qint64 duration = q_ptr->duration();
+    return duration > 0 ? qRound64(demuxer.startTime() * 1000) + duration : duration;
 }
 
 template <class T>
@@ -623,7 +631,7 @@ void QAVPlayerPrivate::doDemux()
             QMutexLocker locker(&positionMutex);
             if (pendingSeek) {
                 if (pendingPosition < 0)
-                    pendingPosition += demuxer.duration();
+                    pendingPosition += demuxer.startTime() + demuxer.duration();
                 if (pendingPosition < 0)
                     pendingPosition = 0;
                 const double pos = pendingPosition;
@@ -709,11 +717,17 @@ static double streamDuration(const QAVStreamFrame &frame, const QAVDemuxer &demu
     return duration;
 }
 
+// The time stamps of a stream start at its start time
+static double streamEnd(const QAVStreamFrame &frame, const QAVDemuxer &demuxer)
+{
+    return demuxer.startTime(frame.stream()) + streamDuration(frame, demuxer);
+}
+
 static bool isLastFrame(const QAVStreamFrame &frame, const QAVDemuxer &demuxer)
 {
     bool result = false;
     if (!isnan(frame.duration()) && frame.duration() > 0) {
-        const double requestedPos = streamDuration(frame, demuxer);
+        const double requestedPos = streamEnd(frame, demuxer);
         const int frameNumber = frame.pts() / frame.duration();
         const int requestedFrameNumber = requestedPos / frame.duration();
         result = frameNumber + 1 >= requestedFrameNumber;
@@ -730,13 +744,13 @@ bool QAVPlayerPrivate::skipFrame(
     bool result = pendingSeek;
     if (!pendingSeek && pendingPosition > 0) {
         const bool isQueueEOF = demuxer.eof() && isEmpty;
-        // Assume that no frames will be sent after this duration
-        const double duration = streamDuration(frame, demuxer);
-        const double requestedPos = qMin(pendingPosition, duration);
+        // Assume that no frames will be sent after the end of the stream
+        const double end = streamEnd(frame, demuxer);
+        const double requestedPos = qMin(pendingPosition, end);
         double pos = frame.pts();
-        // Show last frame if seeked to duration
+        // Show last frame if seeked to the end
         bool lastFrame = false;
-        if (pendingPosition >= duration) {
+        if (pendingPosition >= end) {
             pos += frame.duration();
             // Additional check if frame rate has been changed,
             // thus last frame could be far away from duration by pts,
@@ -1223,7 +1237,7 @@ void QAVPlayer::stepBackward()
 
     qCDebug(lcAVPlayer) << __FUNCTION__;
     d->setState(QAVPlayer::PausedState);
-    const qint64 pos = d->pts() > 0 ? (d->pts() - videoFrameRate()) * 1000 : duration();
+    const qint64 pos = d->pts() > 0 ? (d->pts() - videoFrameRate()) * 1000 : d->endPosition();
     seek(pos);
     d->setPendingMediaStatus(SteppingMedia);
     if (mediaStatus() != QAVPlayer::NoMedia)
@@ -1239,7 +1253,7 @@ bool QAVPlayer::isSeekable() const
 void QAVPlayer::seek(qint64 pos)
 {
     Q_D(QAVPlayer);
-    if ((duration() > 0 && pos > duration()) || d->currentError() == QAVPlayer::ResourceError)
+    if ((duration() > 0 && pos > d->endPosition()) || d->currentError() == QAVPlayer::ResourceError)
         return;
 
     qCDebug(lcAVPlayer) << __FUNCTION__ << ":" << "pos:" << pos;
@@ -1267,11 +1281,11 @@ qint64 QAVPlayer::position() const
     {
         QMutexLocker locker(&d->positionMutex);
         if (d->pendingSeek)
-            return d->pendingPosition * 1000 + (d->pendingPosition < 0 ? duration() : 0);
+            return d->pendingPosition * 1000 + (d->pendingPosition < 0 ? d->endPosition() : 0);
     }
 
     if (mediaStatus() == QAVPlayer::EndOfMedia)
-        return duration();
+        return d->endPosition();
 
     return d->pts() * 1000;
 }

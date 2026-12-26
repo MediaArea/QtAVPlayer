@@ -1148,6 +1148,40 @@ void tst_QAVPlayer::accurateSeek()
     QTRY_COMPARE(p.mediaStatus(), QAVPlayer::EndOfMedia);
 }
 
+void tst_QAVPlayer::seekNonZeroStartTime()
+{
+    QAVPlayer p;
+
+    qint64 seekPosition = -1;
+    QObject::connect(&p, &QAVPlayer::seeked, &p, [&](qint64 pos) { seekPosition = pos; });
+
+    QAVVideoFrame frame;
+    QObject::connect(&p, &QAVPlayer::videoFrame, &p, [&](const QAVVideoFrame &f) { frame = f; });
+
+    // The video frames have time stamps from 0.99 to 1.51 sec, for a duration of 1.05 sec
+    QFileInfo file(testData("star_trails.mpeg"));
+    p.setSource(file.absoluteFilePath());
+    QTRY_COMPARE(p.mediaStatus(), QAVPlayer::LoadedMedia);
+    QCOMPARE(p.duration(), 1050);
+
+    // After the duration
+    p.seek(1400);
+    QTRY_VERIFY(seekPosition >= 1400);
+    QTRY_VERIFY(frame.pts() >= 1.4);
+
+    seekPosition = -1;
+    frame = QAVVideoFrame();
+
+    // From the end
+    p.seek(-150);
+    QTRY_VERIFY(seekPosition >= 1400);
+    QTRY_VERIFY(frame.pts() >= 1.4);
+
+    p.play();
+    QTRY_COMPARE(p.mediaStatus(), QAVPlayer::EndOfMedia);
+    QCOMPARE(p.position(), 1550);
+}
+
 void tst_QAVPlayer::lastFrame()
 {
     QAVPlayer p;

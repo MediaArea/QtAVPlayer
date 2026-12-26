@@ -77,6 +77,9 @@ public:
     void flushCodecBuffers();
 
     double duration() const;
+    // Position of the first frame of the media or of a stream, 0 if not known
+    double startTime() const;
+    double startTime(const QAVStream &stream) const;
     bool seekable() const;
     int seek(double sec);
     bool eof() const;
