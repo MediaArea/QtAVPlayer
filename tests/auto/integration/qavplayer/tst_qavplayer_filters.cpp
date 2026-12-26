@@ -729,6 +729,63 @@ void tst_QAVPlayer::audioFilterFormatChange()
     QVERIFY(sampleRates.contains(44100));
 }
 
+void tst_QAVPlayer::audioFilterFormatChangeSamples()
+{
+    QAVPlayer p;
+
+    int samples = 0;
+    QObject::connect(&p, &QAVPlayer::audioFrame, &p, [&](const QAVAudioFrame &frame) {
+        if (!frame.filterName().isEmpty())
+            samples += frame.frame()->nb_samples;
+    }, Qt::DirectConnection);
+
+    QAVPlayer::Error error = QAVPlayer::NoError;
+    QObject::connect(&p, &QAVPlayer::errorOccurred, &p, [&](QAVPlayer::Error err, const QString &) { error = err; });
+
+    // MPEG-TS with MPEG audio layer 2: 21 frames of 48 kHz stereo then 20 frames of 44.1 kHz mono
+    QFileInfo file(testData("mp2_change.ts"));
+    p.setSource(file.absoluteFilePath());
+    // This filter holds samples
+    p.setFilter("asetnsamples=n=4096:p=0");
+    p.setSynced(false);
+    p.play();
+
+    QTRY_VERIFY_WITH_TIMEOUT(p.mediaStatus() == QAVPlayer::EndOfMedia || error != QAVPlayer::NoError, 30000);
+    QCOMPARE(error, QAVPlayer::NoError);
+    QCOMPARE(samples, 41 * 1152);
+}
+
+void tst_QAVPlayer::videoFilterFormatChangeFrames()
+{
+    QAVPlayer p;
+
+    QSet<int> widths;
+    int frames = 0;
+    QObject::connect(&p, &QAVPlayer::videoFrame, &p, [&](const QAVVideoFrame &frame) {
+        if (frame.filterName().isEmpty())
+            return;
+        widths.insert(frame.size().width());
+        ++frames;
+    }, Qt::DirectConnection);
+
+    QAVPlayer::Error error = QAVPlayer::NoError;
+    QObject::connect(&p, &QAVPlayer::errorOccurred, &p, [&](QAVPlayer::Error err, const QString &) { error = err; });
+
+    // MPEG-TS with MPEG-4 Visual: 6 frames of 64x48, 6 frames of 96x64 then 6 frames of 64x48
+    QFileInfo file(testData("mpeg4_sizes.ts"));
+    p.setSource(file.absoluteFilePath());
+    // This filter holds a frame
+    p.setFilter("idet");
+    p.setSynced(false);
+    p.play();
+
+    QTRY_VERIFY_WITH_TIMEOUT(p.mediaStatus() == QAVPlayer::EndOfMedia || error != QAVPlayer::NoError, 30000);
+    QCOMPARE(error, QAVPlayer::NoError);
+    QVERIFY(widths.contains(64));
+    QVERIFY(widths.contains(96));
+    QCOMPARE(frames, 18);
+}
+
 void tst_QAVPlayer::multiFilterInputs_data()
 {
     QTest::addColumn<QString>("filter");

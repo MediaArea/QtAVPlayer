@@ -64,14 +64,18 @@ private:
     struct StreamFilters
     {
         // The filters are created with this stream
-        int stream = -1;
+        QAVStream stream;
         // Per filter, whether it is not shared by the streams
         std::vector<bool> separate;
         // Per stream, then per filter
         std::map<int, std::vector<StreamFilter>> filters;
+        // Frames read from the filters which are replaced, not yet given
+        QList<QAVFrame> frames;
     };
 
     int createStreamFilters(const QAVFrame &frame, StreamFilters &streamFilters);
+    int replaceFilter(size_t graphIndex, size_t filterIndex, const QAVFrame &frame);
+    static bool supports(const QAVFilterGraph &graph, const QAVFrame &frame);
     static bool supports(const std::vector<StreamFilter> &filters, const QAVFrame &frame);
     int writeFrame(
         const QAVFrame &decodedFrame,
@@ -80,7 +84,7 @@ private:
     static int readFrames(
         const QAVFrame &decodedFrame,
         const std::vector<std::unique_ptr<QAVFilter>> &filters,
-        const StreamFilters &streamFilters,
+        StreamFilters &streamFilters,
         QList<QAVFrame> &filteredFrames);
     static bool filtersEmpty(
         const std::vector<std::unique_ptr<QAVFilter>> &filters,

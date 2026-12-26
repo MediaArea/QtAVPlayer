@@ -17,6 +17,67 @@ extern "C" {
 
 QT_BEGIN_NAMESPACE
 
+static int createFilter(
+    int index,
+    const QString &filterDesc,
+    const QAVFrame &videoFrame,
+    const QAVFrame &audioFrame,
+    std::unique_ptr<QAVFilterGraph> &graph,
+    std::unique_ptr<QAVFilter> &videoFilter,
+    std::unique_ptr<QAVFilter> &audioFilter)
+{
+    graph.reset(new QAVFilterGraph);
+    int ret = graph->parse(filterDesc);
+    if (ret < 0) {
+        qWarning() << "Could not parse filter desc:" << filterDesc << ret;
+        return ret;
+    }
+    ret = graph->apply(videoFrame);
+    if (ret < 0) {
+        qWarning() << "Could not create video filters:" << ret;
+        return ret;
+    }
+    ret = graph->apply(audioFrame);
+    if (ret < 0) {
+        qWarning() << "Could not create audio filters:" << ret;
+        return ret;
+    }
+    ret = graph->config();
+    if (ret < 0) {
+        qWarning() << "Could not configure filter graph:" << ret;
+        return ret;
+    }
+
+    videoFilter.reset(
+        new QAVVideoFilter(
+            videoFrame.stream(),
+            QString::number(index),
+            graph->videoInputFilters(),
+            graph->videoOutputFilters(),
+            graph->mutex()));
+    audioFilter.reset(
+        new QAVAudioFilter(
+            audioFrame.stream(),
+            QString::number(index),
+            graph->audioInputFilters(),
+            graph->audioOutputFilters(),
+            graph->mutex()));
+    return 0;
+}
+
+static void readFilter(
+    QAVFilter &filter,
+    bool first,
+    QList<QAVFrame> &filteredFrames)
+{
+    QAVFrame frame;
+    do {
+        int ret = filter.read(frame);
+        if (ret >= 0 && (!frame.filterName().isEmpty() || first))
+            filteredFrames.append(frame);
+    } while (!filter.isEmpty());
+}
+
 int QAVFilters::createFilters(
     const QList<QString> &filterDescs,
     const QAVFrame &frame,
@@ -33,13 +94,8 @@ int QAVFilters::createFilters(
     StreamFilters audioStreamFilters;
     for (int i = 0; i < filterDescs.size(); ++i) {
         const auto & filterDesc = filterDescs[i];
-        std::unique_ptr<QAVFilterGraph> graph(!filterDesc.isEmpty() ? new QAVFilterGraph : nullptr);
-        if (graph) {
-            int ret = graph->parse(filterDesc);
-            if (ret < 0) {
-                qWarning() << "Could not parse filter desc:" << filterDesc << ret;
-                return ret;
-            }
+        std::unique_ptr<QAVFilterGraph> graph;
+        if (!filterDesc.isEmpty()) {
             QAVFrame videoFrame;
             QAVFrame audioFrame;
             videoFrame.setStream(videoStream);
@@ -58,52 +114,24 @@ int QAVFilters::createFilters(
                     return AVERROR(ENOTSUP);
                 }
             }
-            ret = graph->apply(videoFrame);
-            if (ret < 0) {
-                qWarning() << "Could not create video filters:" << ret;
+            std::unique_ptr<QAVFilter> videoFilter;
+            std::unique_ptr<QAVFilter> audioFilter;
+            int ret = createFilter(i, filterDesc, videoFrame, audioFrame, graph, videoFilter, audioFilter);
+            if (ret < 0)
                 return ret;
-            }
-            ret = graph->apply(audioFrame);
-            if (ret < 0) {
-                qWarning() << "Could not create audio filters:" << ret;
-                return ret;
-            }
-            ret = graph->config();
-            if (ret < 0) {
-                qWarning() << "Could not configure filter graph:" << ret;
-                return ret;
-            }
+            m_videoFilters.push_back(std::move(videoFilter));
+            m_audioFilters.push_back(std::move(audioFilter));
 
             auto videoInput = graph->videoInputFilters();
             auto videoOutput = graph->videoOutputFilters();
-            m_videoFilters.emplace_back(
-                std::unique_ptr<QAVFilter>(
-                    new QAVVideoFilter(
-                        videoFrame.stream(),
-                        QString::number(i),
-                        videoInput,
-                        videoOutput,
-                        graph->mutex())
-                )
-            );
             auto audioInput = graph->audioInputFilters();
             auto audioOutput = graph->audioOutputFilters();
-            m_audioFilters.emplace_back(
-                std::unique_ptr<QAVFilter>(
-                    new QAVAudioFilter(
-                        audioFrame.stream(),
-                        QString::number(i),
-                        audioInput,
-                        audioOutput,
-                        graph->mutex())
-                )
-            );
             // A graph which handles one media type is created for each stream of this media type
             const bool hasVideo = !videoInput.isEmpty() || !videoOutput.isEmpty();
             const bool hasAudio = !audioInput.isEmpty() || !audioOutput.isEmpty();
-            videoStreamFilters.stream = videoFrame.stream().index();
+            videoStreamFilters.stream = videoFrame.stream();
             videoStreamFilters.separate.push_back(hasVideo && !hasAudio);
-            audioStreamFilters.stream = audioFrame.stream().index();
+            audioStreamFilters.stream = audioFrame.stream();
             audioStreamFilters.separate.push_back(hasAudio && !hasVideo);
             qDebug() << __FUNCTION__ << ":" << filterDesc
                 << "video[ input:" << videoInput.size() << "-> output:" << videoOutput.size() << "]"
@@ -168,8 +196,84 @@ int QAVFilters::createStreamFilters(
         filters.push_back(std::move(filter));
     }
 
-    streamFilters.filters[frame.stream().index()] = std::move(filters);
+    // The frames which the replaced filters hold are kept
+    auto &current = streamFilters.filters[frame.stream().index()];
+    for (size_t i = 0; i < current.size(); ++i) {
+        if (!current[i].filter)
+            continue;
+        current[i].filter->flush();
+        readFilter(*current[i].filter, i == 0, streamFilters.frames);
+    }
+    current = std::move(filters);
     return 0;
+}
+
+int QAVFilters::replaceFilter(
+    size_t graphIndex,
+    size_t filterIndex,
+    const QAVFrame &frame)
+{
+    // The other media type keeps the stream which the filters are created with
+    QAVFrame videoFrame;
+    QAVFrame audioFrame;
+    videoFrame.setStream(m_videoStreamFilters.stream);
+    audioFrame.setStream(m_audioStreamFilters.stream);
+    if (frame.stream().stream()->codecpar->codec_type == AVMEDIA_TYPE_VIDEO)
+        videoFrame = frame;
+    else
+        audioFrame = frame;
+
+    std::unique_ptr<QAVFilterGraph> graph;
+    std::unique_ptr<QAVFilter> videoFilter;
+    std::unique_ptr<QAVFilter> audioFilter;
+    int ret = createFilter(
+        int(graphIndex),
+        m_filterDescs[int(graphIndex)],
+        videoFrame,
+        audioFrame,
+        graph,
+        videoFilter,
+        audioFilter);
+    if (ret < 0)
+        return ret;
+
+    // The frames which the replaced filters hold are kept
+    m_videoFilters[filterIndex]->flush();
+    m_audioFilters[filterIndex]->flush();
+    readFilter(*m_videoFilters[filterIndex], filterIndex == 0, m_videoStreamFilters.frames);
+    readFilter(*m_audioFilters[filterIndex], filterIndex == 0, m_audioStreamFilters.frames);
+
+    m_videoFilters[filterIndex] = std::move(videoFilter);
+    m_audioFilters[filterIndex] = std::move(audioFilter);
+    m_filterGraphs[graphIndex] = std::move(graph);
+    return 0;
+}
+
+bool QAVFilters::supports(
+    const QAVFilterGraph &graph,
+    const QAVFrame &frame)
+{
+    switch (frame.stream().stream()->codecpar->codec_type) {
+    case AVMEDIA_TYPE_VIDEO: {
+        const auto inputs = graph.videoInputFilters();
+        for (const auto &input : inputs) {
+            if (!input.supports(frame))
+                return false;
+        }
+        break;
+    }
+    case AVMEDIA_TYPE_AUDIO: {
+        const auto inputs = graph.audioInputFilters();
+        for (const auto &input : inputs) {
+            if (!input.supports(frame))
+                return false;
+        }
+        break;
+    }
+    default:
+        break;
+    }
+    return true;
 }
 
 bool QAVFilters::supports(
@@ -177,13 +281,8 @@ bool QAVFilters::supports(
     const QAVFrame &frame)
 {
     for (const auto &filter : filters) {
-        if (!filter.graph)
-            continue;
-        const auto inputs = filter.graph->videoInputFilters();
-        for (const auto &input : inputs) {
-            if (!input.supports(frame))
-                return false;
-        }
+        if (filter.graph && !supports(*filter.graph, frame))
+            return false;
     }
     return true;
 }
@@ -196,8 +295,8 @@ int QAVFilters::writeFrame(
     // Filters of the stream of the frame, created when its first frame comes or when its frames change
     const std::vector<StreamFilter> *others = nullptr;
     if (decodedFrame
-        && streamFilters.stream >= 0
-        && decodedFrame.stream().index() != streamFilters.stream
+        && streamFilters.stream.index() >= 0
+        && decodedFrame.stream().index() != streamFilters.stream.index()
         && std::find(streamFilters.separate.begin(), streamFilters.separate.end(), true) != streamFilters.separate.end())
     {
         const int stream = decodedFrame.stream().index();
@@ -209,6 +308,23 @@ int QAVFilters::writeFrame(
             it = streamFilters.filters.find(stream);
         }
         others = &it->second;
+    }
+
+    // A filter which does not support the frame is replaced, not all the filters:
+    // the other filters keep their state and the frames which they hold
+    if (decodedFrame) {
+        size_t filterIndex = 0;
+        for (size_t i = 0; i < m_filterGraphs.size() && filterIndex < filters.size(); ++i) {
+            if (!m_filterGraphs[i])
+                continue;
+            const bool ofStream = others && (*others)[filterIndex].filter;
+            if (!ofStream && !supports(*m_filterGraphs[i], decodedFrame)) {
+                int ret = replaceFilter(i, filterIndex, decodedFrame);
+                if (ret < 0)
+                    return ret;
+            }
+            ++filterIndex;
+        }
     }
 
     int ret = 0;
@@ -236,23 +352,10 @@ int QAVFilters::write(
     return AVERROR(ENOTSUP);
 }
 
-static void readFilter(
-    QAVFilter &filter,
-    bool first,
-    QList<QAVFrame> &filteredFrames)
-{
-    QAVFrame frame;
-    do {
-        int ret = filter.read(frame);
-        if (ret >= 0 && (!frame.filterName().isEmpty() || first))
-            filteredFrames.append(frame);
-    } while (!filter.isEmpty());
-}
-
 int QAVFilters::readFrames(
     const QAVFrame &decodedFrame,
     const std::vector<std::unique_ptr<QAVFilter>> &filters,
-    const StreamFilters &streamFilters,
+    StreamFilters &streamFilters,
     QList<QAVFrame> &filteredFrames)
 {
     if (filters.empty()) {
@@ -260,6 +363,10 @@ int QAVFilters::readFrames(
             filteredFrames.append(decodedFrame);
         return 0;
     }
+
+    // Frames of the filters which are replaced
+    filteredFrames.append(streamFilters.frames);
+    streamFilters.frames.clear();
 
     // Read all frames from all filters at once
     for (size_t i = 0; i < filters.size(); ++i) {

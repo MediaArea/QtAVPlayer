@@ -93,6 +93,8 @@ private slots:
     void inputVideoCodec();
     void flushFilters();
     void audioFilterFormatChange();
+    void audioFilterFormatChangeSamples();
+    void videoFilterFormatChangeFrames();
     void multipleAudioStreams();
     void multipleVideoStreams_data();
     void multipleVideoStreams();
