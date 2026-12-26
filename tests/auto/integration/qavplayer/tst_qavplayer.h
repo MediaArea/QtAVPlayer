@@ -65,6 +65,7 @@ private slots:
     void accurateSeek_data();
     void accurateSeek();
     void seekNonZeroStartTime();
+    void accurateSeekNoKeyFrameIndex();
     void lastFrame();
     void configureFilter();
     void videoFilterColorProperties();

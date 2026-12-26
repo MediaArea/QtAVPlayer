@@ -119,7 +119,115 @@ public:
     bool eof = false;
     QList<QAVPacket> packets;
     QString bsfs;
+
+    // Packets read by seek(), they are the next ones for read()
+    QList<AVPacket *> readAhead;
+    void clearReadAhead();
+    int readFrame(AVPacket *pkt);
+    int seekFile(double sec);
+    enum KeyFrame { KeyFrameReached, KeyFrameNext, KeyFrameMissed, KeyFrameUnknown };
+    KeyFrame nextKeyFrame(double sec, int maxPackets, bool keep);
 };
+
+void QAVDemuxerPrivate::clearReadAhead()
+{
+    for (auto &pkt : readAhead)
+        av_packet_free(&pkt);
+    readAhead.clear();
+}
+
+int QAVDemuxerPrivate::readFrame(AVPacket *pkt)
+{
+    {
+        QMutexLocker locker(&mutex);
+        if (!readAhead.isEmpty()) {
+            AVPacket *next = readAhead.takeFirst();
+            av_packet_move_ref(pkt, next);
+            av_packet_free(&next);
+            return 0;
+        }
+    }
+
+    return av_read_frame(ctx->ctx(), pkt);
+}
+
+int QAVDemuxerPrivate::seekFile(double sec)
+{
+    {
+        QMutexLocker locker(&mutex);
+        clearReadAhead();
+        eof = false;
+    }
+
+    int flags = AVSEEK_FLAG_BACKWARD;
+    int64_t target = sec * AV_TIME_BASE;
+    int64_t min = INT_MIN;
+    int64_t max = target;
+    return avformat_seek_file(ctx->ctx(), -1, min, target, max, flags);
+}
+
+// Reads the next packets up to the first key frame of the video stream, where the decoder starts:
+// - reached: it is not after the position, the frame at the position can be decoded,
+// - next: it is the first frame after the position,
+// - missed: a frame after the position comes before it and needs the previous key frame.
+// The packets read are the next ones for read() if keep is set, else they are lost.
+QAVDemuxerPrivate::KeyFrame QAVDemuxerPrivate::nextKeyFrame(double sec, int maxPackets, bool keep)
+{
+    int index = -1;
+    {
+        QMutexLocker locker(&mutex);
+        for (const auto &stream : currentVideoStreams) {
+            if (stream.stream() && !(stream.stream()->disposition & AV_DISPOSITION_ATTACHED_PIC)) {
+                index = stream.index();
+                break;
+            }
+        }
+    }
+    if (index < 0)
+        return KeyFrameUnknown;
+
+    const AVStream *stream = ctx->ctx()->streams[index];
+    // read() removes the start time from the time stamps if the duration of the stream is not known
+    const int64_t offset = stream->duration == AV_NOPTS_VALUE && stream->start_time != AV_NOPTS_VALUE
+        ? stream->start_time
+        : 0;
+    // A position is in msec
+    const double max = sec + 0.001;
+
+    KeyFrame result = KeyFrameUnknown;
+    QList<AVPacket *> packets;
+    for (int i = 0; result == KeyFrameUnknown && i < maxPackets; ++i) {
+        AVPacket *pkt = av_packet_alloc();
+        const int ret = av_read_frame(ctx->ctx(), pkt);
+        if (ret < 0) {
+            // No key frame up to the end of the file
+            if (ret == AVERROR_EOF)
+                result = KeyFrameMissed;
+            av_packet_free(&pkt);
+            break;
+        }
+        if (pkt->stream_index == index) {
+            const bool key = pkt->flags & AV_PKT_FLAG_KEY;
+            int64_t ts = pkt->pts != AV_NOPTS_VALUE ? pkt->pts : pkt->dts;
+            // Nothing is before the first frame of the stream
+            const bool first = ts != AV_NOPTS_VALUE && stream->start_time != AV_NOPTS_VALUE && ts <= stream->start_time;
+            if (ts != AV_NOPTS_VALUE && ts >= offset)
+                ts -= offset;
+            if (ts != AV_NOPTS_VALUE && ts * av_q2d(stream->time_base) > max)
+                result = first ? KeyFrameReached : key ? KeyFrameNext : KeyFrameMissed;
+            else if (key)
+                result = KeyFrameReached;
+        }
+        if (keep)
+            packets.append(pkt);
+        else
+            av_packet_free(&pkt);
+    }
+
+    QMutexLocker locker(&mutex);
+    readAhead.append(packets);
+    return result;
+}
 
 static void log_callback(void *ptr, int level, const char *fmt, va_list vl)
 {
@@ -706,6 +814,7 @@ void QAVDemuxer::unload()
     d->currentSubtitleStreams.clear();
     d->availableStreams.clear();
     d->progress.clear();
+    d->clearReadAhead();
     av_bsf_free(&d->bsf_ctx);
     d->bsf_ctx = nullptr;
 }
@@ -735,7 +844,7 @@ int QAVDemuxer::read(QAVPacket &pkt)
 
     av_packet_unref(pkt.packet());
     bool eof = false;
-    int ret = av_read_frame(d->ctx->ctx(), pkt.packet());
+    int ret = d->readFrame(pkt.packet());
     if (ret < 0) {
         if (ret == AVERROR_EOF || avio_feof(d->ctx->ctx()->pb)) {
             eof = true;
@@ -838,19 +947,54 @@ bool QAVDemuxer::seekable() const
 
 int QAVDemuxer::seek(double sec)
 {
+    // Limits of the search of the key frame
+    static const int maxAhead = 256;
+    static const int maxPackets = 10000;
+    static const double maxBack = 16.0;
+
     Q_D(QAVDemuxer);
-    QMutexLocker locker(&d->mutex);
-    if (!d->ctx || !d->ctx->ctx() || !d->seekable)
-        return AVERROR(EINVAL);
+    bool hasStart = false;
+    double start = 0.0;
+    {
+        QMutexLocker locker(&d->mutex);
+        if (!d->ctx || !d->ctx->ctx() || !d->seekable)
+            return AVERROR(EINVAL);
 
-    d->eof = false;
-    locker.unlock();
+        if (d->ctx->ctx()->start_time != AV_NOPTS_VALUE) {
+            hasStart = true;
+            start = d->ctx->ctx()->start_time * av_q2d({1, AV_TIME_BASE});
+        }
+    }
 
-    int flags = AVSEEK_FLAG_BACKWARD;
-    int64_t target = sec * AV_TIME_BASE;
-    int64_t min = INT_MIN;
-    int64_t max = target;
-    return avformat_seek_file(d->ctx->ctx(), -1, min, target, max, flags);
+    const int ret = d->seekFile(sec);
+    if (ret < 0)
+        return ret;
+    auto keyFrame = d->nextKeyFrame(sec, maxAhead, true);
+    if (keyFrame == QAVDemuxerPrivate::KeyFrameReached || keyFrame == QAVDemuxerPrivate::KeyFrameUnknown)
+        return ret;
+
+    // Without index of the key frames (e.g. MPEG-TS, MPEG-PS), the demuxer seeks to the last packet before the position,
+    // the decoder then starts at the next key frame, which is after the position.
+    // Seek back until the key frame before the position is found, else to the first key frame after the position.
+    bool hasNext = keyFrame == QAVDemuxerPrivate::KeyFrameNext;
+    double next = sec;
+    for (double back = 1.0; back <= maxBack; back *= 2) {
+        const double pos = sec - back;
+        if (d->seekFile(pos) < 0)
+            break;
+        keyFrame = d->nextKeyFrame(sec, maxPackets, false);
+        if (keyFrame == QAVDemuxerPrivate::KeyFrameReached)
+            return d->seekFile(pos);
+        if (keyFrame == QAVDemuxerPrivate::KeyFrameNext && !hasNext) {
+            hasNext = true;
+            next = pos;
+        }
+        // Nothing more before the start, the DTS of the first packets being a bit before it
+        if (keyFrame == QAVDemuxerPrivate::KeyFrameUnknown || (hasStart && pos <= start - 1.0))
+            break;
+    }
+
+    return d->seekFile(next);
 }
 
 double QAVDemuxer::duration() const

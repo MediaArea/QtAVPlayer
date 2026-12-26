@@ -1182,6 +1182,67 @@ void tst_QAVPlayer::seekNonZeroStartTime()
     QCOMPARE(p.position(), 1550);
 }
 
+void tst_QAVPlayer::accurateSeekNoKeyFrameIndex()
+{
+    QAVPlayer p;
+
+    qint64 seekPosition = -1;
+    QObject::connect(&p, &QAVPlayer::seeked, &p, [&](qint64 pos) { seekPosition = pos; });
+
+    QAVVideoFrame frame;
+    QObject::connect(&p, &QAVPlayer::videoFrame, &p, [&](const QAVVideoFrame &f) { frame = f; });
+
+    // MPEG-PS: no index of the key frames, which are the frames at 0.99 and 1.47 sec
+    QFileInfo file(testData("star_trails.mpeg"));
+    p.setSource(file.absoluteFilePath());
+    QTRY_COMPARE(p.mediaStatus(), QAVPlayer::LoadedMedia);
+
+    // The frame after the first key frame
+    p.seek(1030);
+    QTRY_COMPARE(seekPosition, 1030);
+    QTRY_COMPARE(qRound(frame.pts() * 1000), 1030);
+
+    seekPosition = -1;
+    frame = QAVVideoFrame();
+
+    // Between 2 frames
+    p.seek(1040);
+    QTRY_COMPARE(seekPosition, 1070);
+    QTRY_COMPARE(qRound(frame.pts() * 1000), 1070);
+
+    seekPosition = -1;
+    frame = QAVVideoFrame();
+
+    // The frame before the second key frame
+    p.seek(1430);
+    QTRY_COMPARE(seekPosition, 1430);
+    QTRY_COMPARE(qRound(frame.pts() * 1000), 1430);
+
+    seekPosition = -1;
+    frame = QAVVideoFrame();
+
+    // The second key frame
+    p.seek(1470);
+    QTRY_COMPARE(seekPosition, 1470);
+    QTRY_COMPARE(qRound(frame.pts() * 1000), 1470);
+
+    seekPosition = -1;
+    frame = QAVVideoFrame();
+
+    // The first key frame
+    p.seek(990);
+    QTRY_COMPARE(seekPosition, 990);
+    QTRY_COMPARE(qRound(frame.pts() * 1000), 990);
+
+    seekPosition = -1;
+    frame = QAVVideoFrame();
+
+    // Before the first frame
+    p.seek(0);
+    QTRY_COMPARE(seekPosition, 990);
+    QTRY_COMPARE(qRound(frame.pts() * 1000), 990);
+}
+
 void tst_QAVPlayer::lastFrame()
 {
     QAVPlayer p;
