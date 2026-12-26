@@ -34,6 +34,7 @@ public:
     QAVInOutFilter *q_ptr = nullptr;
     AVFilterContext *ctx = nullptr;
     QString name;
+    int stream = -1;
 };
 
 QT_END_NAMESPACE

@@ -10,6 +10,7 @@
 #include "qavcodec_p.h"
 #include "qavstream.h"
 #include <QDebug>
+#include <algorithm>
 
 extern "C" {
 #include <libavfilter/buffersrc.h>
@@ -57,9 +58,23 @@ int QAVAudioFilter::write(const QAVFrame &frame)
     if (!d->isEmpty)
         return AVERROR(EAGAIN);
 
+    // An input bound to a stream takes only the frames of this stream
+    const int stream = frame.stream().index();
+    const auto accepts = [stream](const QAVInOutFilter &filter) {
+        return filter.stream() < 0 || filter.stream() == stream;
+    };
+    if (!d->inputs.isEmpty() && std::none_of(d->inputs.cbegin(), d->inputs.cend(), accepts)) {
+        // As without input, the frame is given as is if the filter has no output
+        if (d->outputs.isEmpty()) {
+            d->sourceFrame = frame;
+            d->isEmpty = false;
+        }
+        return 0;
+    }
+
     // The filters are created again when the parameters of the frames change
     for (const auto &filter : d->inputs) {
-        if (!filter.supports(frame))
+        if (accepts(filter) && !filter.supports(frame))
             return AVERROR(ENOTSUP);
     }
 
@@ -76,6 +91,10 @@ int QAVAudioFilter::write(const QAVFrame &frame)
     }
 
     for (auto &filter : d->inputs) {
+        if (!accepts(filter))
+            continue;
+        if (filter.stream() >= 0)
+            d->stream = frame.stream();
         QAVFrame ref = d->sourceFrame;
         QMutexLocker locker(&d->graphMutex);
         int ret = av_buffersrc_add_frame_flags(filter.ctx(), ref.frame(), AV_BUFFERSRC_FLAG_PUSH);

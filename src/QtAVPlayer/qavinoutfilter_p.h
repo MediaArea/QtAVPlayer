@@ -38,6 +38,8 @@ public:
     virtual int configure(AVFilterGraph *graph, AVFilterInOut *in);
     AVFilterContext *ctx() const;
     QString name() const;
+    // Index of the stream which the filter is bound to by a name as "0:1", else -1
+    int stream() const;
 
 protected:
     std::unique_ptr<QAVInOutFilterPrivate> d_ptr;

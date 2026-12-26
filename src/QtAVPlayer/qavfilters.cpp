@@ -126,13 +126,17 @@ int QAVFilters::createFilters(
             auto videoOutput = graph->videoOutputFilters();
             auto audioInput = graph->audioInputFilters();
             auto audioOutput = graph->audioOutputFilters();
-            // A graph which handles one media type is created for each stream of this media type
+            // A graph which handles one media type is created for each stream of this media type,
+            // except if one of its inputs is bound to a stream
             const bool hasVideo = !videoInput.isEmpty() || !videoOutput.isEmpty();
             const bool hasAudio = !audioInput.isEmpty() || !audioOutput.isEmpty();
+            const auto isBound = [](const QAVInOutFilter &filter) { return filter.stream() >= 0; };
+            const bool bound = std::any_of(videoInput.cbegin(), videoInput.cend(), isBound)
+                || std::any_of(audioInput.cbegin(), audioInput.cend(), isBound);
             videoStreamFilters.stream = videoFrame.stream();
-            videoStreamFilters.separate.push_back(hasVideo && !hasAudio);
+            videoStreamFilters.separate.push_back(hasVideo && !hasAudio && !bound);
             audioStreamFilters.stream = audioFrame.stream();
-            audioStreamFilters.separate.push_back(hasAudio && !hasVideo);
+            audioStreamFilters.separate.push_back(hasAudio && !hasVideo && !bound);
             qDebug() << __FUNCTION__ << ":" << filterDesc
                 << "video[ input:" << videoInput.size() << "-> output:" << videoOutput.size() << "]"
                 << "audio[ input:" << audioInput.size() << "-> output:" << audioOutput.size() << "]";
@@ -253,11 +257,16 @@ bool QAVFilters::supports(
     const QAVFilterGraph &graph,
     const QAVFrame &frame)
 {
+    // An input bound to another stream does not get the frame
+    const int stream = frame.stream().index();
+    const auto accepts = [stream](const QAVInOutFilter &filter) {
+        return filter.stream() < 0 || filter.stream() == stream;
+    };
     switch (frame.stream().stream()->codecpar->codec_type) {
     case AVMEDIA_TYPE_VIDEO: {
         const auto inputs = graph.videoInputFilters();
         for (const auto &input : inputs) {
-            if (!input.supports(frame))
+            if (accepts(input) && !input.supports(frame))
                 return false;
         }
         break;
@@ -265,7 +274,7 @@ bool QAVFilters::supports(
     case AVMEDIA_TYPE_AUDIO: {
         const auto inputs = graph.audioInputFilters();
         for (const auto &input : inputs) {
-            if (!input.supports(frame))
+            if (accepts(input) && !input.supports(frame))
                 return false;
         }
         break;

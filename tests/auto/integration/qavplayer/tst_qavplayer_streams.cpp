@@ -171,6 +171,44 @@ void tst_QAVPlayer::multipleAudioStreams()
     QCOMPARE(spy.count(), 1);
 }
 
+void tst_QAVPlayer::multipleAudioStreamsFilterInput_data()
+{
+    QTest::addColumn<QString>("filter");
+
+    QTest::newRow("anull") << QString("anull");
+    // Samples are kept by the filter up to the end of the media
+    QTest::newRow("asetnsamples") << QString("asetnsamples=n=4096:p=0");
+}
+
+void tst_QAVPlayer::multipleAudioStreamsFilterInput()
+{
+    QFETCH(QString, filter);
+
+    QAVPlayer p;
+
+    QSet<int> streams;
+    QObject::connect(&p, &QAVPlayer::audioFrame, &p, [&](const QAVAudioFrame &frame) {
+        if (!frame.filterName().isEmpty())
+            streams.insert(frame.stream().index());
+    }, Qt::DirectConnection);
+
+    QFileInfo file(testData("guido.mp4"));
+    p.setSource(file.absoluteFilePath());
+    QTRY_COMPARE(p.mediaStatus(), QAVPlayer::LoadedMedia);
+
+    const auto audioStreams = p.availableAudioStreams();
+    QCOMPARE(audioStreams.size(), 2);
+    p.setAudioStreams(audioStreams);
+    // The input of the filter is bound to the second audio stream
+    const int stream = audioStreams[1].index();
+    p.setFilter(QString("[0:%1]%2").arg(stream).arg(filter));
+    p.setSynced(false);
+    p.play();
+
+    QTRY_COMPARE(p.mediaStatus(), QAVPlayer::EndOfMedia);
+    QCOMPARE(streams, QSet<int>{stream});
+}
+
 void tst_QAVPlayer::multipleVideoStreams_data()
 {
     QTest::addColumn<QString>("path");

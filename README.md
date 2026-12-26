@@ -320,6 +320,14 @@ QObject::connect(player, &QAVPlayer::videoFrame, player,
     });
 ```
 
+- An input of a filter can be bound to a stream with a label as in FFmpeg, `0:` followed by the index of the stream:
+
+```cpp
+player->setAudioStreams(player->availableAudioStreams());
+// Only the frames of the stream of index 2 are given to the filter
+player->setFilter("[0:2]showwaves=s=640x120[waves]");
+```
+
 - Some filters could be hardware accelerated, like `scale_cuda` or `scale_vaapi`:
 
 ```cpp
